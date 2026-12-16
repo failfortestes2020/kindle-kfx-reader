@@ -128,6 +128,14 @@ async def inspect(file: UploadFile):
         raise HTTPException(413, "Arquivo acima de 32 MiB")
     protected = data.startswith(b"\xeaDRMION\xee")
     kind = "DRMION" if protected else "CONT" if data.startswith(b"CONT") else "Ion binario" if data.startswith(b"\xe0\x01\x00\xea") else "Desconhecido"
+    if (file.filename or "").lower().endswith(".voucher"):
+        markers = [s for s in ("ProtectedData", "CLIENT_ID", "AES", "AES/CBC/PKCS5Padding", "HmacSHA256", "KindleUnlimited", "client_restrictions", "ClippingLimit", "TextToSpeechDisabled") if s.encode() in data]
+        restrictions = {}
+        for key in ("ClippingLimit", "TextToSpeechDisabled"):
+            match = re.search(key.encode() + rb"\xb9[\x81-\x85]([0-9]+|true|false)", data)
+            if match:
+                restrictions[key] = match.group(1).decode("ascii")
+        return {"name": file.filename, "size": len(data), "format": "Voucher", "protected": protected, "hex": "[Oculto para proteger identificadores de licenca]", "images": [], "reader_text": None, "structure": {"role": "Licenca", "asin": None, "license_inspection": {"authorization": "not_verified", "reader_available": False, "ion_header": kind == "Ion binario", "markers": markers, "restrictions_candidates": restrictions, "note": "Indicadores por assinatura; autenticidade e vigencia nao verificadas."}}}
     rows = []
     for offset in range(0, min(len(data), 4096), 16):
         chunk = data[offset:offset+16]
