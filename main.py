@@ -15,6 +15,51 @@ from amazon.ion import simpleion
 from itertools import islice
 from collections.abc import Mapping
 
+def ion_text_values(data):
+    """Read string values from binary Ion without resolving field symbols."""
+    def vu(pos, end):
+        n = 0
+        for _ in range(10):
+            if pos >= end:
+                raise ValueError("Truncated VarUInt")
+            b = data[pos]
+            pos += 1
+            n = (n << 7) | (b & 127)
+            if b & 128:
+                return n, pos
+        raise ValueError("Oversized VarUInt")
+    def walk(pos, end, depth=0, fields=False):
+        if depth > 32:
+            raise ValueError("Ion nesting limit")
+        while pos < end:
+            if fields:
+                _, pos = vu(pos, end)
+            if data[pos:pos+4] == b"\xe0\x01\x00\xea":
+                pos += 4
+                continue
+            if pos >= end:
+                raise ValueError("Missing descriptor")
+            t, n = divmod(data[pos], 16)
+            pos += 1
+            if n == 15 or t == 1:
+                continue
+            if n == 14 or (t == 13 and n == 1):
+                n, pos = vu(pos, end)
+            stop = pos + n
+            if stop > end:
+                raise ValueError("Ion value outside entity")
+            if t == 8:
+                yield data[pos:stop].decode("utf-8")
+            elif t in (11, 12, 13):
+                yield from walk(pos, stop, depth+1, t == 13)
+            elif t == 14:
+                ann, inner = vu(pos, stop)
+                if inner + ann > stop:
+                    raise ValueError("Invalid annotations")
+                yield from walk(inner+ann, stop, depth+1)
+            pos = stop
+    return list(walk(0, len(data)))
+
 app = FastAPI(title="KFX Inspector")
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]"])
 LIMIT = 32 * 1024 * 1024
@@ -108,28 +153,16 @@ async def inspect(file: UploadFile):
             if e["payload_size"] > 262144:
                 continue
             try:
-                values = simpleion.loads(data[start:start+e["payload_size"]], single_value=False)
-                def strings(v, depth=0):
-                    if depth > 20:
-                        return
-                    if isinstance(v, str):
-                        yield str(v)
-                    elif isinstance(v, Mapping):
-                        for x in v.values():
-                            yield from strings(x, depth+1)
-                    elif isinstance(v, (list, tuple)):
-                        for x in v:
-                            yield from strings(x, depth+1)
-                texts = [s for v in values for s in strings(v)]
+                texts = ion_text_values(data[start:start+e["payload_size"]])
                 fragments.append({"id": e["id"], "texts": texts})
             except Exception as exc:
-                fragments.append({"id": e["id"], "error": type(exc).__name__})
+                fragments.append({"id": e["id"], "error": type(exc).__name__ + ": " + str(exc)[:200]})
         structure["text_fragments"] = fragments
         if any(f.get("texts") for f in fragments):
             reader_text = "\n\n".join(s for f in fragments for s in f.get("texts", []))
     images = []
     if not protected and kind == "CONT":
-        for entity in entities[:64]:
+        for entity in [e for e in entities if e["payload_format"] == "JPEG"][:64]:
             if entity["payload_format"] != "JPEG":
                 continue
             start = entity["payload_offset"]
