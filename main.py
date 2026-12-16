@@ -223,10 +223,14 @@ async def inspect(file: UploadFile):
                 fragments.append({"id": e["id"], "texts": texts})
             except Exception as exc:
                 fragments.append({"id": e["id"], "error": type(exc).__name__ + ": " + str(exc)[:200]})
+        fragments.sort(key=lambda f: f["id"])
+        structure["reading_order"] = "numeric entity ID (experimental)"
         structure["text_fragments"] = fragments
         structure["text_stats"] = {"decoded": sum(bool(f.get("texts")) for f in fragments), "errors": sum("error" in f for f in fragments), "strings": sum(len(f.get("texts", [])) for f in fragments), "words": sum(len(s.split()) for f in fragments for s in f.get("texts", []))}
         if any(f.get("texts") for f in fragments):
             reader_text = "\n\n".join(s for f in fragments for s in f.get("texts", []))
+            headings = list(re.finditer(r"(?m)^(?:Chapter|Letter|Capítulo|Carta)\s+\d+\s*$", reader_text))
+            structure["headings"] = [{"title": m.group().strip(), "offset": m.start()} for m in headings]
     images = []
     if not protected and kind == "CONT":
         for entity in [e for e in entities if e["payload_format"] == "JPEG"][:64]:
