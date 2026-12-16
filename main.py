@@ -60,6 +60,58 @@ def ion_text_values(data):
             pos = stop
     return list(walk(0, len(data)))
 
+def ion_index(data):
+    """Index numeric field IDs, annotations and symbol values without guessing names."""
+    fields, annotations, symbols = set(), set(), set()
+    def vu(p, end):
+        value = 0
+        for _ in range(10):
+            if p >= end:
+                raise ValueError("Truncated VarUInt")
+            b = data[p]
+            p += 1
+            value = (value << 7) | (b & 127)
+            if b & 128:
+                return value, p
+        raise ValueError("VarUInt too long")
+    def walk(p, end, depth=0, struct_fields=False):
+        if depth > 32:
+            raise ValueError("Depth limit")
+        while p < end:
+            if not struct_fields and data[p:p+4] == b"\xe0\x01\x00\xea":
+                p += 4
+                continue
+            if struct_fields:
+                sid, p = vu(p, end)
+                fields.add(sid)
+            if p >= end:
+                raise ValueError("Missing descriptor")
+            t, n = divmod(data[p], 16)
+            p += 1
+            if n == 15 or t == 1:
+                continue
+            if n == 14 or (t == 13 and n == 1):
+                n, p = vu(p, end)
+            stop = p + n
+            if stop > end:
+                raise ValueError("Invalid value bounds")
+            if t == 7 and n <= 8:
+                symbols.add(int.from_bytes(data[p:stop], "big"))
+            elif t in (11, 12, 13):
+                walk(p, stop, depth+1, t == 13)
+            elif t == 14:
+                count, q = vu(p, stop)
+                aend = q + count
+                if aend >= stop:
+                    raise ValueError("Invalid annotation bounds")
+                while q < aend:
+                    sid, q = vu(q, aend)
+                    annotations.add(sid)
+                walk(aend, stop, depth+1)
+            p = stop
+    walk(0, len(data))
+    return {"field_ids": sorted(fields), "annotation_ids": sorted(annotations), "symbol_ids": sorted(symbols)}
+
 app = FastAPI(title="KFX Inspector")
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]"])
 LIMIT = 32 * 1024 * 1024
@@ -146,6 +198,20 @@ async def inspect(file: UploadFile):
         from collections import Counter
         structure["entity_types"] = dict(Counter(e["type_id"] for e in entities))
         fragments = []
+        entity_ids = {e["id"] for e in entities}
+        semantic = []
+        for e in entities:
+            if e["payload_format"] != "Ion" or e["payload_size"] > 262144:
+                continue
+            start = e["payload_offset"]
+            try:
+                info = ion_index(data[start:start+e["payload_size"]])
+                info["candidate_links"] = sorted(set(info["symbol_ids"]) & entity_ids - {e["id"]})
+                semantic.append({"id": e["id"], "type_id": e["type_id"], **info})
+            except ValueError as exc:
+                semantic.append({"id": e["id"], "error": str(exc)})
+        structure["semantic_index"] = semantic
+        structure["semantic_note"] = "Numeric symbols only; candidate links are not verified reading order."
         for e in entities:
             if e["type_id"] != 145 or e["payload_format"] != "Ion":
                 continue
@@ -158,6 +224,7 @@ async def inspect(file: UploadFile):
             except Exception as exc:
                 fragments.append({"id": e["id"], "error": type(exc).__name__ + ": " + str(exc)[:200]})
         structure["text_fragments"] = fragments
+        structure["text_stats"] = {"decoded": sum(bool(f.get("texts")) for f in fragments), "errors": sum("error" in f for f in fragments), "strings": sum(len(f.get("texts", [])) for f in fragments), "words": sum(len(s.split()) for f in fragments for s in f.get("texts", []))}
         if any(f.get("texts") for f in fragments):
             reader_text = "\n\n".join(s for f in fragments for s in f.get("texts", []))
     images = []
