@@ -97,6 +97,36 @@ async def inspect(file: UploadFile):
             entities = structure["kfx"]["entities"]
         except ValueError as exc:
             structure["kfx_error"] = str(exc)
+    if entities:
+        from collections import Counter
+        structure["entity_types"] = dict(Counter(e["type_id"] for e in entities))
+        fragments = []
+        for e in entities:
+            if e["type_id"] != 145 or e["payload_format"] != "Ion":
+                continue
+            start = e["payload_offset"]
+            if e["payload_size"] > 262144:
+                continue
+            try:
+                values = simpleion.loads(data[start:start+e["payload_size"]], single_value=False)
+                def strings(v, depth=0):
+                    if depth > 20:
+                        return
+                    if isinstance(v, str):
+                        yield str(v)
+                    elif isinstance(v, Mapping):
+                        for x in v.values():
+                            yield from strings(x, depth+1)
+                    elif isinstance(v, (list, tuple)):
+                        for x in v:
+                            yield from strings(x, depth+1)
+                texts = [s for v in values for s in strings(v)]
+                fragments.append({"id": e["id"], "texts": texts})
+            except Exception as exc:
+                fragments.append({"id": e["id"], "error": type(exc).__name__})
+        structure["text_fragments"] = fragments
+        if any(f.get("texts") for f in fragments):
+            reader_text = "\n\n".join(s for f in fragments for s in f.get("texts", []))
     images = []
     if not protected and kind == "CONT":
         for entity in entities[:64]:
