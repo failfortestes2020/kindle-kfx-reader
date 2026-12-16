@@ -1,5 +1,7 @@
 from fastapi import FastAPI, UploadFile, HTTPException
 from fastapi.responses import HTMLResponse
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+import hashlib
 from pathlib import Path
 from io import BytesIO
 from PIL import Image
@@ -13,6 +15,7 @@ from itertools import islice
 from collections.abc import Mapping
 
 app = FastAPI(title="KFX Inspector")
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]"])
 LIMIT = 32 * 1024 * 1024
 
 @app.get("/", response_class=HTMLResponse)
@@ -79,9 +82,15 @@ async def inspect(file: UploadFile):
             kind = "Texto UTF-8"
         except UnicodeError:
             pass
+    name = file.filename or ""
+    asin_match = re.search(r"(?i)(?:^|[/\\\\])([A-Z0-9]{10})_EBOK(?:[./\\\\]|$)", name)
+    structure["asin"] = asin_match.group(1).upper() if asin_match else None
+    structure["sha256"] = hashlib.sha256(data).hexdigest()
+    suffix = name.lower()
+    structure["role"] = next((role for ext, role in [(".azw.res","Recursos"),(".azw.md","Metadados"),(".mbpv2","Anotacoes"),(".phl","Destaques"),(".voucher","Licenca"),(".azw","Conteudo")] if suffix.endswith(ext)), "Outro")
     structure["header"] = kind
     images = []
-    if not protected:
+    if not protected and kind == "CONT":
         pos = 0
         for _ in range(64):
             start = data.find(b"\xff\xd8\xff", pos)
