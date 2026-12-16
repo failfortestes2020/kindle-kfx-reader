@@ -10,6 +10,7 @@ import re
 import json
 import xml.etree.ElementTree as ET
 import struct
+from kfx_parser import parse_cont
 from amazon.ion import simpleion
 from itertools import islice
 from collections.abc import Mapping
@@ -89,17 +90,20 @@ async def inspect(file: UploadFile):
     suffix = name.lower()
     structure["role"] = next((role for ext, role in [(".azw.res","Recursos"),(".azw.md","Metadados"),(".mbpv2","Anotacoes"),(".phl","Destaques"),(".voucher","Licenca"),(".azw","Conteudo")] if suffix.endswith(ext)), "Outro")
     structure["header"] = kind
+    entities = []
+    if kind == "CONT":
+        try:
+            structure["kfx"] = parse_cont(data)
+            entities = structure["kfx"]["entities"]
+        except ValueError as exc:
+            structure["kfx_error"] = str(exc)
     images = []
     if not protected and kind == "CONT":
-        pos = 0
-        for _ in range(64):
-            start = data.find(b"\xff\xd8\xff", pos)
-            if start < 0:
-                break
-            end = data.find(b"\xff\xd9", start + 3)
-            if end < 0:
-                break
-            pos = end + 2
+        for entity in entities[:64]:
+            if entity["payload_format"] != "JPEG":
+                continue
+            start = entity["payload_offset"]
+            pos = start + entity["payload_size"]
             try:
                 with Image.open(BytesIO(data[start:pos])) as im:
                     if im.format != "JPEG" or im.width * im.height > 12000000:
@@ -109,7 +113,7 @@ async def inspect(file: UploadFile):
                     im.thumbnail((1000, 1000))
                     out = BytesIO()
                     im.convert("RGB").save(out, "JPEG")
-                    images.append({"offset": start, "width": width, "height": height, "bytes": pos-start, "src": base64.b64encode(out.getvalue()).decode("ascii"), "original": base64.b64encode(data[start:pos]).decode("ascii")})
+                    images.append({"entity_id": entity["id"], "offset": start, "width": width, "height": height, "bytes": pos-start, "src": base64.b64encode(out.getvalue()).decode("ascii"), "original": base64.b64encode(data[start:pos]).decode("ascii")})
             except (OSError, ValueError, Image.DecompressionBombError):
                 continue
     return {"name": file.filename, "size": len(data), "format": kind, "protected": protected, "hex": "\n".join(rows), "structure": structure, "images": images, "reader_text": reader_text}
