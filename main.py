@@ -5,6 +5,9 @@ from io import BytesIO
 from PIL import Image
 import base64
 import re
+import json
+import xml.etree.ElementTree as ET
+import struct
 from amazon.ion import simpleion
 from itertools import islice
 
@@ -37,6 +40,26 @@ async def inspect(file: UploadFile):
                 structure["ion_preview"] = [repr(v)[:1000] for v in values[:20]]
             except Exception as exc:
                 structure["ion_error"] = type(exc).__name__
+    if protected:
+        structure["header_markers"] = [label.decode() for label in (b"ProtectedData", b"AES/CBC/PKCS5Padding", b"SHA256withRSA", b"LZMA") if label in data[:4096]]
+        structure["ion_markers"] = [m.start() for m in islice(re.finditer(re.escape(bytes.fromhex("e00100ea")), data[:4096]), 32)]
+    elif kind == "CONT" and len(data) >= 10:
+        structure["container_header"] = {"version_candidate": struct.unpack_from("<H", data, 4)[0], "header_length_candidate": struct.unpack_from("<I", data, 6)[0], "note": "Campos experimentais; tabela de fragmentos ainda nao validada"}
+    elif kind == "Desconhecido" and len(data) <= 262144:
+        try:
+            decoded = data.decode("utf-8-sig")
+            if decoded.lstrip().startswith(("{", "[")):
+                structure["document"] = json.loads(decoded)
+                kind = "JSON"
+            elif decoded.lstrip().startswith("<") and "<!DOCTYPE" not in decoded.upper() and "<!ENTITY" not in decoded.upper():
+                root = ET.fromstring(decoded)
+                def node(e, depth=0):
+                    return {"tag": e.tag, "attributes": e.attrib, "text": (e.text or "").strip(), "children": [node(x, depth+1) for x in list(e)[:100]] if depth < 12 else []}
+                structure["document"] = node(root)
+                kind = "XML"
+        except (ValueError, ET.ParseError, RecursionError):
+            pass
+    structure["header"] = kind
     images = []
     if not protected:
         pos = 0
@@ -57,7 +80,7 @@ async def inspect(file: UploadFile):
                     im.thumbnail((1000, 1000))
                     out = BytesIO()
                     im.convert("RGB").save(out, "JPEG")
-                    images.append({"offset": start, "width": width, "height": height, "bytes": pos-start, "src": base64.b64encode(out.getvalue()).decode("ascii")})
+                    images.append({"offset": start, "width": width, "height": height, "bytes": pos-start, "src": base64.b64encode(out.getvalue()).decode("ascii"), "original": base64.b64encode(data[start:pos]).decode("ascii")})
             except (OSError, ValueError, Image.DecompressionBombError):
                 continue
     return {"name": file.filename, "size": len(data), "format": kind, "protected": protected, "hex": "\n".join(rows), "structure": structure, "images": images}
