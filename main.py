@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 import struct
 from amazon.ion import simpleion
 from itertools import islice
+from collections.abc import Mapping
 
 app = FastAPI(title="KFX Inspector")
 LIMIT = 32 * 1024 * 1024
@@ -37,7 +38,15 @@ async def inspect(file: UploadFile):
         if kind == "Ion binario" and len(data) <= 262144:
             try:
                 values = simpleion.loads(data, single_value=False)
-                structure["ion_preview"] = [repr(v)[:1000] for v in values[:20]]
+                def ion_node(v, depth=0):
+                    if depth >= 8:
+                        return "[limite de profundidade]"
+                    if isinstance(v, Mapping):
+                        return [{"field": str(k), "value": ion_node(x, depth+1)} for k, x in islice(v.items(), 50)]
+                    if isinstance(v, (list, tuple)):
+                        return [ion_node(x, depth+1) for x in v[:50]]
+                    return repr(v)[:500]
+                structure["ion_preview"] = [ion_node(v) for v in values[:20]]
             except Exception as exc:
                 structure["ion_error"] = type(exc).__name__
     if protected:
@@ -58,6 +67,17 @@ async def inspect(file: UploadFile):
                 structure["document"] = node(root)
                 kind = "XML"
         except (ValueError, ET.ParseError, RecursionError):
+            pass
+    if kind == "CONT" and len(data) >= 10:
+        end = structure["container_header"]["header_length_candidate"]
+        structure["container_header"]["length_in_bounds"] = 10 <= end <= len(data)
+        structure["container_header"]["header_preview"] = data[10:min(end, 138)].hex(" ") if 10 <= end <= len(data) else ""
+    reader_text = None
+    if not protected and (file.filename or "").lower().endswith(".txt") and len(data) <= 262144:
+        try:
+            reader_text = data.decode("utf-8-sig")
+            kind = "Texto UTF-8"
+        except UnicodeError:
             pass
     structure["header"] = kind
     images = []
@@ -83,4 +103,4 @@ async def inspect(file: UploadFile):
                     images.append({"offset": start, "width": width, "height": height, "bytes": pos-start, "src": base64.b64encode(out.getvalue()).decode("ascii"), "original": base64.b64encode(data[start:pos]).decode("ascii")})
             except (OSError, ValueError, Image.DecompressionBombError):
                 continue
-    return {"name": file.filename, "size": len(data), "format": kind, "protected": protected, "hex": "\n".join(rows), "structure": structure, "images": images}
+    return {"name": file.filename, "size": len(data), "format": kind, "protected": protected, "hex": "\n".join(rows), "structure": structure, "images": images, "reader_text": reader_text}
