@@ -183,6 +183,7 @@ async def inspect(file: UploadFile):
     name = file.filename or ""
     asin_match = re.search(r"(?i)(?:^|[/\\\\])([A-Z0-9]{10})_EBOK(?:[./\\\\]|$)", name)
     structure["asin"] = asin_match.group(1).upper() if asin_match else None
+    structure["license_inspection"] = {"voucher_file": name.lower().endswith(".voucher"), "drmion_detected": protected, "authorization": "not_verified", "reader_available": not protected and not name.lower().endswith(".voucher"), "note": "File indicators do not establish a valid license."}
     structure["sha256"] = hashlib.sha256(data).hexdigest()
     suffix = name.lower()
     structure["role"] = next((role for ext, role in [(".azw.res","Recursos"),(".azw.md","Metadados"),(".mbpv2","Anotacoes"),(".phl","Destaques"),(".voucher","Licenca"),(".azw","Conteudo")] if suffix.endswith(ext)), "Outro")
